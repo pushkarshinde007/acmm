@@ -15,11 +15,14 @@
     --acm-dark-text: #102033;
   }
 
+  html, body {
+    overflow-x: clip;
+  }
+
   body {
     background-color: var(--acm-paper-cream);
     color: var(--acm-dark-text);
     font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    overflow-x: hidden;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }

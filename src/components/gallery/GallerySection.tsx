@@ -35,7 +35,9 @@ export const GallerySection: React.FC = () => {
             <img
               src="/gallery/gallery.webp"
               alt="Gallery Title"
-              className="gallery-title relative z-10 w-[80vw] sm:w-[70vw] max-w-2xl mb-1 drop-shadow-md"
+              width={2301}
+              height={339}
+              className="gallery-title relative z-10 w-[80vw] sm:w-[70vw] max-w-2xl h-auto mb-1 drop-shadow-md"
               decoding="async"
               loading="lazy"
             />
@@ -65,6 +67,8 @@ export const GallerySection: React.FC = () => {
           <img
             src="/gallery/user_photo_cutout.png"
             alt="ACM NMIET Team"
+            width={1473}
+            height={991}
             className="gallery-image w-[95vw] max-w-[1260px] xl:max-w-[1360px] 2xl:max-w-[1550px] h-auto object-contain drop-shadow-[0_20px_50px_rgba(0,0,0,0.8)]"
             decoding="async"
             loading="lazy"

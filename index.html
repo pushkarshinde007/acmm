@@ -19,17 +19,17 @@
     <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;600;700&family=Manrope:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Sora:wght@400;600;700;800&display=swap" rel="stylesheet" />
 
     <style>
-      /* Ensure base styling before stylesheet executes */
-      body {
+      /* Ensure base styling before stylesheet executes; clip avoids breaking position: sticky */
+      html, body {
         margin: 0;
         padding: 0;
         background-color: #FAF7EF;
         color: #102033;
-        overflow-x: hidden;
+        overflow-x: clip;
       }
     </style>
   </head>
-  <body class="bg-[#FAF7EF] text-[#102033] overflow-x-hidden min-h-screen">
+  <body class="bg-[#FAF7EF] text-[#102033] overflow-x-clip min-h-screen">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

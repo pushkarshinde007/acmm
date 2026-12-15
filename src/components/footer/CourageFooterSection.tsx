@@ -1,15 +1,10 @@
-import React, { useEffect, useRef, useCallback } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import gsap from 'gsap'
-import { ScrollTrigger } from 'gsap/ScrollTrigger'
 import { siteConfig } from '@/core/config/site.config'
+import { useDampedStickyProgress } from '@/core/hooks/useDampedStickyProgress'
 import './courage-footer.css'
 
 const CURRENT_YEAR = 2026
-
-if (typeof window !== 'undefined') {
-  gsap.registerPlugin(ScrollTrigger)
-  ;(window as unknown as { ScrollTrigger: typeof ScrollTrigger }).ScrollTrigger = ScrollTrigger
-}
 
 export const CourageFooterSection: React.FC = () => {
   const sectionRef = useRef<HTMLElement>(null)
@@ -22,13 +17,39 @@ export const CourageFooterSection: React.FC = () => {
   const crackPathRef = useRef<SVGPathElement>(null)
   const crackGlowRef = useRef<SVGPathElement>(null)
   const footerBarRef = useRef<HTMLDivElement>(null)
+  const timelineRef = useRef<gsap.core.Timeline | null>(null)
+
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(() =>
+    typeof window !== 'undefined'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      : false
+  )
+
+  useEffect(() => {
+    const mqMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+    const onChange = () => setPrefersReducedMotion(mqMotion.matches)
+    mqMotion.addEventListener('change', onChange)
+    return () => mqMotion.removeEventListener('change', onChange)
+  }, [])
+
+  // Pre-warm and decode the reveal banner early so first scroll opens with zero pop-in
+  useEffect(() => {
+    const img = new Image()
+    img.decoding = 'async'
+    img.src = '/footer/acm_banner.png'
+    img.onload = () => {
+      if (typeof img.decode === 'function') {
+        void img.decode().catch(() => {})
+      }
+    }
+  }, [])
 
   // Smooth scroll click handler
   const handleToggleOpen = useCallback(() => {
     if (!sectionRef.current) return
     const rect = sectionRef.current.getBoundingClientRect()
-    const currentScroll = window.scrollY
-    const targetScroll = currentScroll + rect.top + rect.height * 0.75
+    const totalScrollable = Math.max(rect.height - window.innerHeight, 0)
+    const targetScroll = window.scrollY + rect.top + totalScrollable * 0.94
     window.scrollTo({
       top: targetScroll,
       behavior: 'smooth',
@@ -38,145 +59,115 @@ export const CourageFooterSection: React.FC = () => {
   useEffect(() => {
     if (!sectionRef.current || !stickyRef.current || !bannerRef.current) return
 
-    // Path length for SVG crack animation
-    const pathLength = crackPathRef.current?.getTotalLength() || 600
-
-    // Initial setup: Crack line hidden, Banner masked tightly in center
-    gsap.set([crackPathRef.current, crackGlowRef.current], {
-      strokeDasharray: pathLength,
-      strokeDashoffset: pathLength,
-      opacity: 0,
-    })
-
-    if (crackSvgRef.current) {
-      crackSvgRef.current.style.visibility = 'hidden'
-      crackSvgRef.current.style.opacity = '0'
-    }
-
-    gsap.set(bannerRef.current, {
-      clipPath: 'inset(0% 50% 0% 50% round 16px)',
-      scale: 0.95,
-      opacity: 0,
-    })
-
-    gsap.set([leftHalfRef.current, rightHalfRef.current], {
-      x: 0,
-      y: 0,
-      rotation: 0,
-      opacity: 1,
-    })
-
     const ctx = gsap.context(() => {
-      const tl = gsap.timeline({
-        scrollTrigger: {
-          trigger: sectionRef.current,
-          start: 'top top',
-          end: 'bottom bottom',
-          scrub: 0.6,
-          onUpdate: (self) => {
-            const p = self.progress
-            if (crackSvgRef.current) {
-              // Only visible strictly during the central cracking phase (0.18 -> 0.48)
-              if (p >= 0.18 && p < 0.48) {
-                crackSvgRef.current.style.visibility = 'visible'
-              } else {
-                crackSvgRef.current.style.visibility = 'hidden'
-                crackSvgRef.current.style.opacity = '0'
-              }
-            }
-          },
-        },
+      if (prefersReducedMotion) {
+        if (crackSvgRef.current) {
+          gsap.set(crackSvgRef.current, { visibility: 'hidden', opacity: 0 })
+        }
+        gsap.set(bannerRef.current, {
+          clipPath: 'inset(0% 0% 0% 0% round 16px)',
+          scale: 1,
+          opacity: 1,
+        })
+        gsap.set([leftHalfRef.current, rightHalfRef.current], {
+          opacity: 0,
+          xPercent: 0,
+          rotation: 0,
+        })
+        if (footerBarRef.current) {
+          gsap.set(footerBarRef.current, { opacity: 1, y: 0 })
+        }
+        timelineRef.current = null
+        return
+      }
+
+      // Path length for SVG crack animation
+      const pathLength = crackPathRef.current?.getTotalLength() || 600
+
+      // Initial setup: Crack line hidden, Banner masked tightly in center
+      gsap.set([crackPathRef.current, crackGlowRef.current], {
+        strokeDasharray: pathLength,
+        strokeDashoffset: pathLength,
+        opacity: 0,
       })
 
-      // -------------------------------------------------------------------
-      // Step 1 (0.00 -> 0.20): COURAGE holds steady and intact
-      // -------------------------------------------------------------------
-      tl.to(
-        {},
-        {
-          duration: 0.2,
-        },
-        0
-      )
+      if (crackSvgRef.current) {
+        gsap.set(crackSvgRef.current, {
+          visibility: 'hidden',
+          opacity: 0,
+        })
+      }
 
-      // -------------------------------------------------------------------
-      // Step 2 (0.20 -> 0.40): Single middle crack develops down the center
-      // -------------------------------------------------------------------
+      gsap.set(bannerRef.current, {
+        clipPath: 'inset(0% 50% 0% 50% round 16px)',
+        scale: 0.95,
+        opacity: 0,
+      })
+
+      gsap.set([leftHalfRef.current, rightHalfRef.current], {
+        xPercent: 0,
+        y: 0,
+        rotation: 0,
+        opacity: 1,
+      })
+
+      if (footerBarRef.current) {
+        gsap.set(footerBarRef.current, { opacity: 0, y: 12 })
+      }
+
+      const tl = gsap.timeline({ paused: true })
+
+      // Step 1 (0.00 -> 0.16): COURAGE holds steady and intact
+      tl.to({}, { duration: 0.16 }, 0)
+
+      // Step 2 (0.16 -> 0.38): Single middle crack develops down the center
+      if (crackSvgRef.current) {
+        tl.set(crackSvgRef.current, { visibility: 'visible' }, 0.16)
+        tl.to(
+          crackSvgRef.current,
+          { opacity: 1, duration: 0.04, ease: 'power1.in' },
+          0.16
+        )
+      }
+
       tl.to(
-        crackSvgRef.current,
-        {
-          opacity: 1,
-          duration: 0.04,
-          ease: 'power1.in',
-        },
-        0.2
+        [crackPathRef.current, crackGlowRef.current],
+        { opacity: 1, duration: 0.04, ease: 'power1.in' },
+        0.16
       )
 
       tl.to(
         [crackPathRef.current, crackGlowRef.current],
-        {
-          opacity: 1,
-          duration: 0.04,
-          ease: 'power1.in',
-        },
-        0.2
+        { strokeDashoffset: 0, duration: 0.2, ease: 'power2.inOut' },
+        0.18
       )
 
-      tl.to(
-        [crackPathRef.current, crackGlowRef.current],
-        {
-          strokeDashoffset: 0,
-          duration: 0.16,
-          ease: 'power2.inOut',
-        },
-        0.22
-      )
-
-      // Subtle initial rumble / tremor right as the crack reaches the bottom
-      tl.to(
-        stageRef.current,
-        {
-          x: '+=3',
-          y: '-=2',
-          duration: 0.04,
-          repeat: 3,
-          yoyo: true,
-          ease: 'none',
-        },
-        0.36
-      )
-
-      // -------------------------------------------------------------------
-      // Step 3 (0.40 -> 0.85): Left & Right portions separate and open outward
-      // Concurrently: Banner expands from the central opening like a mouth
-      // -------------------------------------------------------------------
-      // Left half shifts left and tilts slightly
+      // Step 3 (0.38 -> 0.80): Left & Right halves part; Banner expands from center
       tl.to(
         leftHalfRef.current,
         {
           xPercent: -55,
           rotation: -3.5,
           opacity: 0.15,
-          duration: 0.45,
+          duration: 0.42,
           ease: 'power2.inOut',
         },
-        0.4
+        0.38
       )
 
-      // Right half shifts right and tilts slightly
       tl.to(
         rightHalfRef.current,
         {
           xPercent: 55,
           rotation: 3.5,
           opacity: 0.15,
-          duration: 0.45,
+          duration: 0.42,
           ease: 'power2.inOut',
         },
-        0.4
+        0.38
       )
 
-      // Middle crack line fades out completely as the word separates
+      // Middle crack line fades out smoothly as word separates
       tl.to(
         [crackPathRef.current, crackGlowRef.current, crackSvgRef.current],
         {
@@ -184,8 +175,11 @@ export const CourageFooterSection: React.FC = () => {
           duration: 0.1,
           ease: 'power1.out',
         },
-        0.4
+        0.38
       )
+      if (crackSvgRef.current) {
+        tl.set(crackSvgRef.current, { visibility: 'hidden' }, 0.48)
+      }
 
       // Banner reveal: expands progressively from center slit to full view
       tl.to(
@@ -195,7 +189,7 @@ export const CourageFooterSection: React.FC = () => {
           duration: 0.1,
           ease: 'power1.in',
         },
-        0.4
+        0.38
       )
 
       tl.to(
@@ -203,39 +197,57 @@ export const CourageFooterSection: React.FC = () => {
         {
           clipPath: 'inset(0% 0% 0% 0% round 16px)',
           scale: 1.0,
-          duration: 0.45,
+          duration: 0.42,
           ease: 'power2.out',
         },
-        0.4
+        0.38
       )
 
-      // -------------------------------------------------------------------
-      // Step 4 (0.85 -> 1.00): Complete reveal settles; COURAGE completely clears
-      // -------------------------------------------------------------------
+      // Step 4 (0.80 -> 0.96): COURAGE halves clear completely; Footer bar settles
       tl.to(
         [leftHalfRef.current, rightHalfRef.current],
         {
           opacity: 0,
-          duration: 0.15,
+          duration: 0.16,
           ease: 'power1.out',
         },
-        0.85
+        0.8
       )
 
-      tl.to(
-        footerBarRef.current,
-        {
-          opacity: 1,
-          y: 0,
-          duration: 0.15,
-          ease: 'power1.out',
-        },
-        0.85
-      )
+      if (footerBarRef.current) {
+        tl.to(
+          footerBarRef.current,
+          {
+            opacity: 1,
+            y: 0,
+            duration: 0.16,
+            ease: 'power2.out',
+          },
+          0.8
+        )
+      }
+
+      // Step 5 (0.96 -> 1.00): Clean end hold
+      tl.to({}, { duration: 0.04 }, 0.96)
+
+      timelineRef.current = tl
     }, sectionRef)
 
-    return () => ctx.revert()
-  }, [])
+    return () => {
+      timelineRef.current = null
+      ctx.revert()
+    }
+  }, [prefersReducedMotion])
+
+  // Drive Courage timeline via live damped sticky progress (immune to upstream layout shifts)
+  useDampedStickyProgress({
+    containerRef: sectionRef,
+    disabled: prefersReducedMotion,
+    damping: 14,
+    onProgress: (p) => {
+      timelineRef.current?.progress(p)
+    },
+  })
 
   return (
     <footer
@@ -265,8 +277,10 @@ export const CourageFooterSection: React.FC = () => {
             <img
               src="/footer/acm_banner.png"
               alt="ACM NMIET Community Banner"
+              width={3240}
+              height={1440}
               className="courage-banner-img"
-              loading="lazy"
+              loading="eager"
               decoding="async"
             />
           </div>

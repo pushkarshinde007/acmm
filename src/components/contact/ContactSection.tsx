@@ -1,14 +1,31 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react'
 import { gsap } from 'gsap'
-import { ScrollTrigger } from 'gsap/ScrollTrigger'
 import { siteConfig } from '@/core/config/site.config'
+import { useDampedStickyProgress } from '@/core/hooks/useDampedStickyProgress'
 import './contact.css'
-
-gsap.registerPlugin(ScrollTrigger)
 
 const TOTAL_FRAMES = 125
 const FRAME_PATH = (idx: number) =>
   `/contact/laptop/frame_${String(idx + 1).padStart(4, '0')}.webp`
+
+type DecodedFrame = ImageBitmap | HTMLImageElement
+
+function isDrawable(frame: DecodedFrame | undefined): frame is DecodedFrame {
+  if (!frame) return false
+  if (typeof ImageBitmap !== 'undefined' && frame instanceof ImageBitmap) {
+    return frame.width > 0
+  }
+  const img = frame as HTMLImageElement
+  return img.complete && img.naturalWidth > 0
+}
+
+function getIsMobileDevice(): boolean {
+  if (typeof window === 'undefined') return false
+  return (
+    window.innerWidth <= 1024 ||
+    window.matchMedia('(pointer: coarse)').matches
+  )
+}
 
 export const ContactSection: React.FC = () => {
   const sectionRef = useRef<HTMLElement>(null)
@@ -19,8 +36,14 @@ export const ContactSection: React.FC = () => {
   const headerRef = useRef<HTMLDivElement>(null)
   const fieldsRef = useRef<HTMLDivElement>(null)
   const submitRef = useRef<HTMLDivElement>(null)
+  const timelineRef = useRef<gsap.core.Timeline | null>(null)
 
-  const [isMobile, setIsMobile] = useState(false)
+  const [isMobile, setIsMobile] = useState<boolean>(getIsMobileDevice)
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(() =>
+    typeof window !== 'undefined'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      : false
+  )
   const [formData, setFormData] = useState({
     firstName: '',
     lastName: '',
@@ -32,25 +55,31 @@ export const ContactSection: React.FC = () => {
   const [statusMessage, setStatusMessage] = useState('')
   const [statusType, setStatusType] = useState<'success' | 'error' | ''>('')
 
-  // Images cache & active frame tracking
-  const framesCache = useRef<Map<number, HTMLImageElement>>(new Map())
+  // Decoded frames cache & active frame tracking
+  const framesCache = useRef<Map<number, DecodedFrame>>(new Map())
+  const pendingFrames = useRef<Set<number>>(new Set())
   const currentFrameRef = useRef<number>(0)
+  const lastDrawnFrameRef = useRef<number>(-1)
 
-  // Detect mobile/tablet screen or coarse pointer
+  // Detect mobile/tablet screen or coarse pointer + reduced motion
   useEffect(() => {
-    const checkMobile = () => {
-      const isNarrow = window.innerWidth <= 1024
-      const isCoarse = window.matchMedia('(pointer: coarse)').matches
-      setIsMobile(isNarrow || isCoarse)
+    const mqMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+    const checkViewport = () => {
+      setIsMobile(getIsMobileDevice())
+      setPrefersReducedMotion(mqMotion.matches)
     }
 
-    checkMobile()
-    window.addEventListener('resize', checkMobile)
-    return () => window.removeEventListener('resize', checkMobile)
+    checkViewport()
+    window.addEventListener('resize', checkViewport)
+    mqMotion.addEventListener('change', checkViewport)
+    return () => {
+      window.removeEventListener('resize', checkViewport)
+      mqMotion.removeEventListener('change', checkViewport)
+    }
   }, [])
 
-  // Draw frame on canvas with crisp rendering
-  const drawFrame = useCallback((frameIdx: number) => {
+  // Draw frame on canvas with nearest-frame fallback so first scroll never flickers
+  const drawFrame = useCallback((frameIdx: number, force = false) => {
     const canvas = canvasRef.current
     if (!canvas) return
     const ctx = canvas.getContext('2d', { alpha: true })
@@ -59,65 +88,132 @@ export const ContactSection: React.FC = () => {
     const clampedIdx = Math.max(0, Math.min(TOTAL_FRAMES - 1, Math.round(frameIdx)))
     currentFrameRef.current = clampedIdx
 
-    const cachedImg = framesCache.current.get(clampedIdx)
-    if (cachedImg && cachedImg.complete && cachedImg.naturalWidth > 0) {
+    if (!force && lastDrawnFrameRef.current === clampedIdx) return
+
+    const cached = framesCache.current.get(clampedIdx)
+    if (isDrawable(cached)) {
       ctx.clearRect(0, 0, canvas.width, canvas.height)
-      ctx.drawImage(cachedImg, 0, 0, canvas.width, canvas.height)
-    } else {
-      const img = new Image()
-      img.src = FRAME_PATH(clampedIdx)
-      img.onload = () => {
-        framesCache.current.set(clampedIdx, img)
-        if (currentFrameRef.current === clampedIdx) {
+      ctx.drawImage(cached, 0, 0, canvas.width, canvas.height)
+      lastDrawnFrameRef.current = clampedIdx
+      return
+    }
+
+    // Fallback: draw nearest already-decoded frame while exact frame loads
+    for (let offset = 1; offset < TOTAL_FRAMES; offset++) {
+      const left = clampedIdx - offset
+      const right = clampedIdx + offset
+      const leftFrame = left >= 0 ? framesCache.current.get(left) : undefined
+      if (isDrawable(leftFrame)) {
+        if (force || lastDrawnFrameRef.current !== left) {
           ctx.clearRect(0, 0, canvas.width, canvas.height)
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
+          ctx.drawImage(leftFrame, 0, 0, canvas.width, canvas.height)
+          lastDrawnFrameRef.current = left
         }
+        break
+      }
+      const rightFrame = right < TOTAL_FRAMES ? framesCache.current.get(right) : undefined
+      if (isDrawable(rightFrame)) {
+        if (force || lastDrawnFrameRef.current !== right) {
+          ctx.clearRect(0, 0, canvas.width, canvas.height)
+          ctx.drawImage(rightFrame, 0, 0, canvas.width, canvas.height)
+          lastDrawnFrameRef.current = right
+        }
+        break
       }
     }
   }, [])
 
-  // Preload frames eagerly
+  // Preload & pre-decode all 125 frames eagerly with keyframe priority + ImageBitmap GPU decode
   useEffect(() => {
     if (isMobile) return
 
     let isCancelled = false
 
-    const loadSingleFrame = (idx: number): Promise<void> => {
-      return new Promise((resolve) => {
-        if (framesCache.current.has(idx)) {
-          resolve()
+    const loadAndDecodeFrame = async (idx: number): Promise<void> => {
+      if (isCancelled || framesCache.current.has(idx) || pendingFrames.current.has(idx)) {
+        return
+      }
+      pendingFrames.current.add(idx)
+
+      try {
+        const img = new Image()
+        img.decoding = 'async'
+        img.src = FRAME_PATH(idx)
+
+        await new Promise<void>((resolve, reject) => {
+          img.onload = () => resolve()
+          img.onerror = () => reject(new Error('Frame load failed'))
+        })
+
+        if (isCancelled) return
+
+        // Pre-decode off main thread so canvas drawImage is an instant GPU blit
+        if (typeof img.decode === 'function') {
+          await img.decode().catch(() => {})
+        }
+
+        let decoded: DecodedFrame = img
+        if (typeof createImageBitmap === 'function') {
+          try {
+            decoded = await createImageBitmap(img)
+          } catch {
+            decoded = img
+          }
+        }
+
+        if (isCancelled) {
+          if (typeof ImageBitmap !== 'undefined' && decoded instanceof ImageBitmap) {
+            decoded.close()
+          }
           return
         }
-        const img = new Image()
-        img.src = FRAME_PATH(idx)
-        img.onload = () => {
-          if (!isCancelled) framesCache.current.set(idx, img)
-          resolve()
+
+        framesCache.current.set(idx, decoded)
+        if (currentFrameRef.current === idx) {
+          drawFrame(idx, true)
         }
-        img.onerror = () => resolve()
-      })
+      } catch {
+        // Ignore single-frame error gracefully
+      } finally {
+        pendingFrames.current.delete(idx)
+      }
     }
 
-    // Phase 1: Load first frame and final opened frame immediately
-    Promise.all([loadSingleFrame(0), loadSingleFrame(TOTAL_FRAMES - 1)]).then(() => {
-      if (!isCancelled) drawFrame(0)
-    })
+    // Build priority queue: endpoints -> stride 8 -> stride 4 -> stride 2 -> rest
+    const seen = new Set<number>()
+    const queue: number[] = []
+    const pushIdx = (idx: number) => {
+      if (idx >= 0 && idx < TOTAL_FRAMES && !seen.has(idx)) {
+        seen.add(idx)
+        queue.push(idx)
+      }
+    }
 
-    // Phase 2: Load keyframes across sequence (every 4th frame)
-    const keyframes = Array.from({ length: 32 }, (_, i) => i * 4)
-    Promise.all(keyframes.map(loadSingleFrame)).then(() => {
-      // Phase 3: Load all remaining frames progressively
-      let frameCursor = 1
-      const interval = setInterval(() => {
-        if (isCancelled || frameCursor >= TOTAL_FRAMES) {
-          clearInterval(interval)
-          return
+    pushIdx(0)
+    pushIdx(TOTAL_FRAMES - 1)
+    for (const step of [8, 4, 2, 1]) {
+      for (let i = 0; i < TOTAL_FRAMES; i += step) {
+        pushIdx(i)
+      }
+    }
+
+    // Load endpoints immediately, then run 6 concurrent pre-decode workers
+    Promise.all([loadAndDecodeFrame(0), loadAndDecodeFrame(TOTAL_FRAMES - 1)]).then(() => {
+      if (!isCancelled) {
+        drawFrame(currentFrameRef.current, true)
+      }
+
+      let cursor = 2
+      const workerCount = 6
+      const runWorker = async () => {
+        while (!isCancelled && cursor < queue.length) {
+          const nextIdx = queue[cursor++]
+          await loadAndDecodeFrame(nextIdx)
         }
-        for (let b = 0; b < 4 && frameCursor < TOTAL_FRAMES; b++) {
-          loadSingleFrame(frameCursor)
-          frameCursor++
-        }
-      }, 25)
+      }
+      for (let w = 0; w < workerCount; w++) {
+        void runWorker()
+      }
     })
 
     return () => {
@@ -142,7 +238,7 @@ export const ContactSection: React.FC = () => {
       if (canvas.width !== w || canvas.height !== h) {
         canvas.width = w
         canvas.height = h
-        drawFrame(currentFrameRef.current)
+        drawFrame(currentFrameRef.current, true)
       }
     }
 
@@ -151,16 +247,12 @@ export const ContactSection: React.FC = () => {
     return () => window.removeEventListener('resize', handleResize)
   }, [isMobile, drawFrame])
 
-  // GSAP ScrollTrigger timeline for Desktop Laptop
+  // Build paused GSAP timeline for Desktop Laptop (driven by damped live scroll progress)
   useEffect(() => {
     if (isMobile || !laptopSectionRef.current || !canvasRef.current) return
 
-    const prefersReducedMotion = window.matchMedia(
-      '(prefers-reduced-motion: reduce)'
-    ).matches
-
     if (prefersReducedMotion) {
-      drawFrame(TOTAL_FRAMES - 1)
+      drawFrame(TOTAL_FRAMES - 1, true)
       if (headingRef.current) {
         headingRef.current.style.opacity = '0'
         headingRef.current.style.pointerEvents = 'none'
@@ -170,137 +262,144 @@ export const ContactSection: React.FC = () => {
         formOverlayRef.current.style.visibility = 'visible'
         formOverlayRef.current.style.pointerEvents = 'auto'
       }
+      timelineRef.current = null
       return
     }
 
     const state = { frame: 0 }
 
     const ctx = gsap.context(() => {
-      // Master timeline scrubbed by scroll
+      gsap.set(headingRef.current, { opacity: 1, y: 0, pointerEvents: 'auto' })
+      gsap.set(formOverlayRef.current, {
+        opacity: 0,
+        visibility: 'hidden',
+        pointerEvents: 'none',
+      })
+      if (headerRef.current) gsap.set(headerRef.current, { opacity: 0, y: 12 })
+      if (fieldsRef.current) gsap.set(fieldsRef.current, { opacity: 0, y: 12 })
+      if (submitRef.current) gsap.set(submitRef.current, { opacity: 0, scale: 0.95 })
+
+      // Normalized 0 -> 1 timeline so progress maps 1:1 to sticky scroll
       const tl = gsap.timeline({
-        scrollTrigger: {
-          trigger: laptopSectionRef.current,
-          start: 'top top',
-          end: 'bottom bottom',
-          scrub: 0.4,
-          onUpdate: (self) => {
-            const p = self.progress
-            // Safety: strictly hide overlay when laptop is closed
-            if (p < 0.45 && formOverlayRef.current) {
-              formOverlayRef.current.style.visibility = 'hidden'
-              formOverlayRef.current.style.opacity = '0'
-              formOverlayRef.current.style.pointerEvents = 'none'
-            }
-            // Safety: strictly show overlay when reaching bottom
-            if (p >= 0.85 && formOverlayRef.current) {
-              formOverlayRef.current.style.visibility = 'visible'
-              formOverlayRef.current.style.opacity = '1'
-              formOverlayRef.current.style.pointerEvents = 'auto'
-            }
-          },
+        paused: true,
+        onUpdate: () => drawFrame(state.frame),
+      })
+
+      // 1. Initial State: Hold closed laptop (0.00 -> 0.08)
+      tl.to(
+        state,
+        {
+          frame: 0,
+          duration: 0.08,
+          onUpdate: () => drawFrame(0),
         },
-      })
+        0
+      )
 
-      // 1. Initial State: Hold closed laptop (t = 0 to 0.25)
-      tl.to(state, {
-        frame: 0,
-        duration: 0.25,
-        onUpdate: () => drawFrame(0),
-      })
-
-      // 2. Lid Opening Sequence: Frame 0 -> 124 (t = 0.25 to 1.85)
+      // 2. Lid Opening Sequence: Frame 0 -> 124 (0.08 -> 0.72)
       tl.to(
         state,
         {
           frame: TOTAL_FRAMES - 1,
-          snap: 'frame',
           ease: 'power1.inOut',
-          duration: 1.6,
+          duration: 0.64,
           onUpdate: () => {
             drawFrame(state.frame)
           },
         },
-        0.25
+        0.08
       )
 
-      // 3. "Contact us!" Heading floats up and fades out (t = 0.40 to 0.85)
+      // 3. "Contact us!" Heading floats up and fades out (0.10 -> 0.30)
       tl.to(
         headingRef.current,
         {
           opacity: 0,
-          y: -40,
-          duration: 0.45,
+          y: -36,
+          duration: 0.2,
           ease: 'power1.out',
           pointerEvents: 'none',
         },
-        0.4
+        0.1
       )
 
-      // 4. Form Overlay Becomes Visible & Fades In inside screen (t = 1.15 to 1.65)
-      // At t = 1.15, the laptop lid is already upright (frame ~72)
+      // 4. Form Overlay Becomes Visible & Fades In inside screen (0.48 -> 0.70)
       tl.set(
         formOverlayRef.current,
         {
           visibility: 'visible',
+          pointerEvents: 'auto',
         },
-        1.15
+        0.48
       )
 
       tl.to(
         formOverlayRef.current,
         {
           opacity: 1,
-          duration: 0.5,
+          duration: 0.22,
           ease: 'power2.out',
-          pointerEvents: 'auto',
         },
-        1.15
+        0.48
       )
 
-      // 5. Progressive Reveal of Inner Elements (staggered naturally as lid settles):
+      // 5. Progressive Reveal of Inner Elements
       if (headerRef.current) {
-        tl.fromTo(
+        tl.to(
           headerRef.current,
-          { opacity: 0, y: 12 },
-          { opacity: 1, y: 0, duration: 0.35, ease: 'power2.out' },
-          1.25
+          { opacity: 1, y: 0, duration: 0.16, ease: 'power2.out' },
+          0.52
         )
       }
 
       if (fieldsRef.current) {
-        tl.fromTo(
+        tl.to(
           fieldsRef.current,
-          { opacity: 0, y: 12 },
-          { opacity: 1, y: 0, duration: 0.4, ease: 'power2.out' },
-          1.38
+          { opacity: 1, y: 0, duration: 0.18, ease: 'power2.out' },
+          0.56
         )
       }
 
       if (submitRef.current) {
-        tl.fromTo(
+        tl.to(
           submitRef.current,
-          { opacity: 0, scale: 0.95 },
-          { opacity: 1, scale: 1, duration: 0.3, ease: 'back.out(1.5)' },
-          1.52
+          { opacity: 1, scale: 1, duration: 0.16, ease: 'back.out(1.4)' },
+          0.62
         )
       }
 
-      // 6. Hold opened state for remainder of the section (t = 1.85 to 2.4)
-      tl.to({}, { duration: 0.55 })
+      // 6. Hold opened state cleanly through end of sticky section (0.72 -> 1.00)
+      tl.to({}, { duration: 0.28 }, 0.72)
+
+      timelineRef.current = tl
     }, laptopSectionRef)
 
     return () => {
+      timelineRef.current = null
       ctx.revert()
     }
-  }, [isMobile, drawFrame])
+  }, [isMobile, prefersReducedMotion, drawFrame])
+
+  // Drive Contact timeline via live damped sticky progress (immune to upstream layout shifts)
+  useDampedStickyProgress({
+    containerRef: laptopSectionRef,
+    disabled: isMobile || prefersReducedMotion,
+    damping: 14,
+    onProgress: (p) => {
+      timelineRef.current?.progress(p)
+    },
+  })
 
   // Interactive Click: smoothly scroll to the fully opened laptop position
   const handleOpenLaptop = () => {
     if (!laptopSectionRef.current) return
     const rect = laptopSectionRef.current.getBoundingClientRect()
-    // Scroll to 75% down the section where laptop is 100% open
-    const targetScrollY =
-      window.scrollY + rect.top + laptopSectionRef.current.offsetHeight * 0.72
+    const totalScrollable = Math.max(
+      laptopSectionRef.current.offsetHeight - window.innerHeight,
+      0
+    )
+    // Scroll to 85% of the sticky scroll distance where laptop is 100% open
+    const targetScrollY = window.scrollY + rect.top + totalScrollable * 0.85
     window.scrollTo({
       top: targetScrollY,
       behavior: 'smooth',

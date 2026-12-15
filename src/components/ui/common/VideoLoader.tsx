@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useRef } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
+import { IntroSvgAnimation } from './IntroSvgAnimation'
 
 interface VideoLoaderProps {
   onComplete?: () => void
@@ -9,28 +10,40 @@ export const VideoLoader: React.FC<VideoLoaderProps> = ({
   onComplete,
   durationSeconds = 5,
 }) => {
-  // If user already saw the intro video in this session or refreshed on a specific section (#events, #domains, etc.), don't block
-  const alreadySeen = typeof window !== 'undefined' && (
-    sessionStorage.getItem('acm_video_intro_seen') === 'true' ||
-    window.location.hash.length > 1
-  )
+  // If user already saw the intro animation in this session or refreshed on a specific section (#events, #domains, etc.), don't block
+  const alreadySeen =
+    typeof window !== 'undefined' &&
+    (sessionStorage.getItem('acm_video_intro_seen') === 'true' ||
+      window.location.hash.length > 1)
 
   const [isVisible, setIsVisible] = useState(!alreadySeen)
   const [isFadingOut, setIsFadingOut] = useState(false)
-  const videoRef = useRef<HTMLVideoElement>(null)
+  const completedRef = useRef(false)
+  const fadeOutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const finishTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const skipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  const handleSkip = () => {
+  const completeOnce = useCallback(() => {
+    if (completedRef.current) return
+    completedRef.current = true
+    setIsVisible(false)
+    onComplete?.()
+  }, [onComplete])
+
+  const handleSkip = useCallback(() => {
+    if (completedRef.current) return
     sessionStorage.setItem('acm_video_intro_seen', 'true')
+    if (fadeOutTimerRef.current) clearTimeout(fadeOutTimerRef.current)
+    if (finishTimerRef.current) clearTimeout(finishTimerRef.current)
     setIsFadingOut(true)
-    setTimeout(() => {
-      setIsVisible(false)
-      onComplete?.()
+    skipTimerRef.current = setTimeout(() => {
+      completeOnce()
     }, 400)
-  }
+  }, [completeOnce])
 
   useEffect(() => {
     if (alreadySeen) {
-      onComplete?.()
+      completeOnce()
       return
     }
 
@@ -43,35 +56,24 @@ export const VideoLoader: React.FC<VideoLoaderProps> = ({
     }
     window.addEventListener('keydown', handleKeyDown)
 
-    // Attempt playback immediately
-    if (videoRef.current) {
-      videoRef.current.play().catch(() => {
-        // Autoplay policy fallback: muted video allows autoplay in modern browsers
-        if (videoRef.current) {
-          videoRef.current.muted = true
-          videoRef.current.play().catch(() => {})
-        }
-      })
-    }
-
     // Begin fade-out 700ms before total duration
-    const fadeOutDelay = Math.max((durationSeconds * 1000) - 700, 1000)
-    const fadeOutTimer = setTimeout(() => {
+    const fadeOutDelay = Math.max(durationSeconds * 1000 - 700, 1000)
+    fadeOutTimerRef.current = setTimeout(() => {
       setIsFadingOut(true)
     }, fadeOutDelay)
 
     // Complete loader
-    const finishTimer = setTimeout(() => {
-      setIsVisible(false)
-      onComplete?.()
+    finishTimerRef.current = setTimeout(() => {
+      completeOnce()
     }, durationSeconds * 1000)
 
     return () => {
       window.removeEventListener('keydown', handleKeyDown)
-      clearTimeout(fadeOutTimer)
-      clearTimeout(finishTimer)
+      if (fadeOutTimerRef.current) clearTimeout(fadeOutTimerRef.current)
+      if (finishTimerRef.current) clearTimeout(finishTimerRef.current)
+      if (skipTimerRef.current) clearTimeout(skipTimerRef.current)
     }
-  }, [alreadySeen, durationSeconds, onComplete])
+  }, [alreadySeen, completeOnce, durationSeconds, handleSkip])
 
   if (!isVisible) return null
 
@@ -82,27 +84,19 @@ export const VideoLoader: React.FC<VideoLoaderProps> = ({
         isFadingOut ? 'opacity-0 pointer-events-none scale-[1.02]' : 'opacity-100 scale-100'
       }`}
     >
-      {/* 1. Fullscreen Clean Video Animation (No bottom controls, no progress bar, no percentage) */}
+      {/* 1. Fullscreen High-Precision Vector SVG Intro Animation */}
       <div className="relative w-full h-full flex items-center justify-center">
-        <video
-          ref={videoRef}
-          src="/intro_loader.mp4"
-          autoPlay
-          muted
-          playsInline
-          preload="auto"
-          className="w-full h-full object-cover object-center"
-        />
+        <IntroSvgAnimation durationSeconds={durationSeconds} />
 
         {/* Soft edge ambient blend to ensure seamless ivory transition */}
-        <div className="absolute inset-0 pointer-events-none bg-gradient-to-t from-[#FAF7EF]/30 via-transparent to-[#FAF7EF]/20" />
+        <div className="absolute inset-0 pointer-events-none bg-gradient-to-t from-[#FAF7EF]/25 via-transparent to-[#FAF7EF]/15" />
       </div>
 
       {/* 2. Minimal Subtle Skip Button (Accessible and non-intrusive) */}
       <button
         onClick={handleSkip}
         className="absolute top-6 right-6 z-20 px-3.5 py-1.5 rounded-full bg-[#FAF7EF]/85 hover:bg-[#FAF7EF] text-[#071B34] text-xs font-mono font-medium tracking-wider uppercase border border-[#071B34]/15 shadow-sm backdrop-blur-sm transition-all duration-300 hover:scale-105 active:scale-95"
-        aria-label="Skip introductory video animation"
+        aria-label="Skip introductory vector animation"
       >
         Skip →
       </button>
